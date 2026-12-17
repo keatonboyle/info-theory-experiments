@@ -1,6 +1,6 @@
 # infotheory
 
-React + TypeScript + Vite app with D3 for information-theory visualizations.
+This contains some experimentation in information theory and visualizations. Much of the code in it is AI-written and/or bad.
 
 ```bash
 npm install
