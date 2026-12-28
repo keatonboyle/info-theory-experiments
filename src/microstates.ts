@@ -499,19 +499,31 @@ export function microstateDotColor(
   config: number[],
   dofs: Dof[],
 ): string | null {
+  return distributionDotColor(occupation(config, jointBins(dofs)), dofs)
+}
+
+/** Occupancy-weighted average color of a distribution, if some DOF is color-formatted. */
+export function distributionDotColor(
+  counts: number[],
+  dofs: Dof[],
+): string | null {
   const colorDof = dofs.findIndex((d) => d.format === 'color')
   if (colorDof < 0) return null
   let r = 0
   let g = 0
   let b = 0
-  for (const joint of config) {
+  let n = 0
+  for (let joint = 0; joint < counts.length; joint++) {
+    const count = counts[joint]
+    if (count === 0) continue
     const level = unpackJoint(joint, dofs)[colorDof]
     const c = parseHex(binColorForDof(dofs[colorDof], level))
-    r += c.r
-    g += c.g
-    b += c.b
+    r += c.r * count
+    g += c.g * count
+    b += c.b * count
+    n += count
   }
-  const n = Math.max(config.length, 1)
+  if (n === 0) return null
   return toHex(r / n, g / n, b / n)
 }
 

@@ -4,6 +4,7 @@ import { Tex, segmentsTex } from './Tex'
 import {
   allDistributions,
   compositions,
+  distributionDotColor,
   dofDisplayName,
   levelSegment,
   marginalOver,
@@ -122,7 +123,7 @@ export function MarginalManifold({ dofs, index, n, jointP, highlight, sizeMode, 
       ctx.beginPath()
       const radius = radii[dist.index] ?? DOT_R
       ctx.arc(dist.x, dist.y, active || marked ? radius + 1.1 : radius, 0, Math.PI * 2)
-      ctx.fillStyle = '#000'
+      ctx.fillStyle = distributionDotColor(dist.counts, [dof]) ?? '#000'
       ctx.fill()
       if (marked) {
         ctx.beginPath()
@@ -132,7 +133,7 @@ export function MarginalManifold({ dofs, index, n, jointP, highlight, sizeMode, 
         ctx.stroke()
       }
     }
-  }, [dists, radii, width, height, hover, highlightKey])
+  }, [dists, radii, width, height, hover, highlightKey, dof])
 
   function hit(event: React.PointerEvent) {
     const canvas = canvasRef.current

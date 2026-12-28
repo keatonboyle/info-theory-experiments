@@ -13,6 +13,7 @@ import {
   compositions,
   DEFAULT_DOFS,
   type Dof,
+  distributionDotColor,
   gammaCardinality,
   groupAxis,
   groupTitle,
@@ -165,7 +166,8 @@ function niceAxis(max: number, metric: PhiMetric) {
   return { max: ticks[count], ticks }
 }
 
-type GammaSizeMode = 'uniform' | 'probability'
+type GammaSizeMode = 'uniform' | 'probability' | 'phi-index'
+const MAX_PHI_INDEX_LABELS = 100
 
 const BAR_TOP = 30
 const BAR_VIEW_H = 320
@@ -305,11 +307,16 @@ export function PhaseSpace() {
   const phiBars = phiSizeMode.startsWith('bars')
   const phiDotsScaled = phiSizeMode.startsWith('dots')
   const gammaCount = gammaCardinality(safeN, k)
+  const phiCount = phiCardinality(safeN, k)
+  const canShowPhiIndex = phiCount <= MAX_PHI_INDEX_LABELS
+  const gammaByPhiIndex = gammaSizeMode === 'phi-index' && canShowPhiIndex
   const { rows, cols } = gridShape(safeN, k)
 
-  const cell = Math.max(3, Math.min(12, 480 / Math.max(rows, cols, 1)))
+  const cell = gammaByPhiIndex
+    ? Math.max(11, Math.min(20, 560 / Math.max(rows, cols, 1)))
+    : Math.max(3, Math.min(12, 480 / Math.max(rows, cols, 1)))
   const r = Math.max(0.9, Math.min(2.2, cell * 0.22))
-  const gammaPad = 8
+  const gammaPad = gammaByPhiIndex ? 10 : 8
   const gammaX0 = gammaPad
   const gammaY0 = gammaPad
   const gammaW = gammaX0 + cols * cell + gammaPad
@@ -339,7 +346,6 @@ export function PhaseSpace() {
     return radii
   }, [gammaSizeMode, gammaCount, safeN, k, jointP, cell])
 
-  const phiCount = phiCardinality(safeN, k)
   const phiLayout = useMemo(() => {
     const countsList = compositions(safeN, k)
     const values = countsList.map((counts) =>
@@ -350,13 +356,22 @@ export function PhaseSpace() {
     const basePhiR = r + 0.3
 
     if (!phiDotsScaled) {
-      const spacing = phiCount > 400 ? 8 : phiCount > 80 ? 12 : 18
-      const origin = { x: Math.ceil(basePhiR + 6), y: Math.ceil(basePhiR + 6) }
+      const spacing = gammaByPhiIndex
+        ? phiCount > 80
+          ? 16
+          : 22
+        : phiCount > 400
+          ? 8
+          : phiCount > 80
+            ? 12
+            : 18
+      const originR = gammaByPhiIndex ? 9 : basePhiR
+      const origin = { x: Math.ceil(originR + 6), y: Math.ceil(originR + 6) }
       const dists = allDistributions(safeN, k, origin, spacing)
       return {
         dists,
-        radii: dists.map(() => basePhiR),
-        pad: Math.ceil(basePhiR + 4),
+        radii: dists.map(() => (gammaByPhiIndex ? 9 : basePhiR)),
+        pad: Math.ceil(originR + 4),
       }
     }
 
@@ -393,7 +408,7 @@ export function PhaseSpace() {
       radii,
       pad: Math.ceil(maxR + 6),
     }
-  }, [safeN, k, phiDotsScaled, phiMetric, jointP, phiCount, r])
+  }, [safeN, k, phiDotsScaled, phiMetric, jointP, phiCount, r, gammaByPhiIndex])
   const { dists, radii: phiRadii, pad: phiPad } = phiLayout
   const phiW = Math.max(...dists.map((d) => d.x), 0) + phiPad
   const phiH = Math.max(...dists.map((d) => d.y), 0) + phiPad
@@ -498,6 +513,20 @@ export function PhaseSpace() {
     return dists.find((d) => d.key === key)?.index ?? null
   }, [hover, dists, safeN, k])
 
+  /** Φ index of each Γ micro-configuration, for the index display mode. */
+  const phiIndexOfGamma = useMemo(() => {
+    if (!gammaByPhiIndex) return null
+    const keyToIndex = new Map(dists.map((d) => [d.key, d.index]))
+    const out = new Int16Array(gammaCount)
+    for (let index = 0; index < gammaCount; index++) {
+      const key = occupationKey(
+        occupation(indexToConfig(index, safeN, k), k),
+      )
+      out[index] = keyToIndex.get(key) ?? 0
+    }
+    return out
+  }, [gammaByPhiIndex, dists, gammaCount, safeN, k])
+
   const arcIndices = useMemo(() => {
     if (!supportKey) return []
     return matchingGammaIndices(safeN, k, supportKey)
@@ -532,6 +561,12 @@ export function PhaseSpace() {
   useLayoutEffect(() => {
     const ctx = gammaRef.current && prepareCanvas(gammaRef.current, gammaW, gammaH)
     if (!ctx) return
+    const indexFont = Math.max(8, Math.min(13, cell * 0.62))
+    if (gammaByPhiIndex) {
+      ctx.font = `${indexFont}px 'Times New Roman', Times, serif`
+      ctx.textAlign = 'center'
+      ctx.textBaseline = 'middle'
+    }
     for (let index = 0; index < gammaCount; index++) {
       const col = index % cols
       const row = Math.floor(index / cols)
@@ -546,6 +581,18 @@ export function PhaseSpace() {
           : false
       const dim = Boolean(supportKey || marginalMatch) && !isSupport
       const tint = microstateDotColor(config, safeDofs)
+      if (gammaByPhiIndex && phiIndexOfGamma) {
+        ctx.fillStyle = dim ? '#c8c8c8' : (tint ?? '#000')
+        ctx.fillText(String(phiIndexOfGamma[index]), x, y)
+        if (isHover || isSupport) {
+          ctx.beginPath()
+          ctx.arc(x, y, Math.max(cell * 0.42, indexFont * 0.72), 0, Math.PI * 2)
+          ctx.strokeStyle = dim ? '#c8c8c8' : '#000'
+          ctx.lineWidth = 1.15
+          ctx.stroke()
+        }
+        continue
+      }
       ctx.beginPath()
       const base = gammaRadii ? gammaRadii[index] : r
       ctx.arc(x, y, isHover || isSupport ? base + 0.8 : base, 0, Math.PI * 2)
@@ -569,22 +616,42 @@ export function PhaseSpace() {
     k,
     safeDofs,
     gammaRadii,
+    gammaByPhiIndex,
+    phiIndexOfGamma,
   ])
 
   useLayoutEffect(() => {
     const ctx = phiRef.current && prepareCanvas(phiRef.current, phiW, phiH)
     if (!ctx) return
+    if (gammaByPhiIndex) {
+      ctx.font = "12px 'Times New Roman', Times, serif"
+      ctx.textAlign = 'center'
+      ctx.textBaseline = 'middle'
+    }
     for (const dist of dists) {
       const isHover =
         (hover?.kind === 'phi' && hover.index === dist.index) ||
         gammaTargetIndex === dist.index
       const radius = phiRadii[dist.index] ?? r + 0.3
+      const tint = distributionDotColor(dist.counts, safeDofs)
+      if (gammaByPhiIndex) {
+        ctx.fillStyle = tint ?? '#000'
+        ctx.fillText(String(dist.index), dist.x, dist.y)
+        if (isHover) {
+          ctx.beginPath()
+          ctx.arc(dist.x, dist.y, Math.max(8.5, radius), 0, Math.PI * 2)
+          ctx.strokeStyle = tint ?? '#000'
+          ctx.lineWidth = 1.15
+          ctx.stroke()
+        }
+        continue
+      }
       ctx.beginPath()
       ctx.arc(dist.x, dist.y, isHover ? radius + 1.1 : radius, 0, Math.PI * 2)
-      ctx.fillStyle = '#000'
+      ctx.fillStyle = tint ?? '#000'
       ctx.fill()
     }
-  }, [dists, phiRadii, phiW, phiH, hover, r, gammaTargetIndex])
+  }, [dists, phiRadii, phiW, phiH, hover, r, gammaTargetIndex, gammaByPhiIndex, safeDofs])
 
   useLayoutEffect(() => {
     if (!phiBars) return
@@ -628,12 +695,17 @@ export function PhaseSpace() {
     for (let rank = first; rank <= last; rank++) {
       const distIndex = barOrder[rank]
       const bar = barRect(distIndex)
-      ctx.fillStyle =
+      const hoveredBar =
         (hover?.kind === 'phi' && hover.index === distIndex) ||
         gammaTargetIndex === distIndex
-          ? '#000'
-          : '#555'
+      const tint = distributionDotColor(dists[distIndex].counts, safeDofs)
+      ctx.fillStyle = tint ?? (hoveredBar ? '#000' : '#555')
       ctx.fillRect(bar.x, bar.y, bar.w, bar.h)
+      if (tint && hoveredBar) {
+        ctx.strokeStyle = '#000'
+        ctx.lineWidth = 1.15
+        ctx.strokeRect(bar.x + 0.5, bar.y + 0.5, Math.max(bar.w - 1, 0), Math.max(bar.h - 1, 0))
+      }
       ctx.fillStyle = '#000'
       ctx.textBaseline = 'middle'
       ctx.fillText(
@@ -666,7 +738,7 @@ export function PhaseSpace() {
     ctx.textAlign = 'left'
     ctx.fillRect(0, BAR_TOP, 1, barCanvasH - BAR_TOP)
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [phiBars, phiMetric, barViewW, barCanvasH, barScroll, barSlot, dists, barOrder, barAxis, barLabelW, hover, gammaTargetIndex])
+  }, [phiBars, phiMetric, barViewW, barCanvasH, barScroll, barSlot, dists, barOrder, barAxis, barLabelW, hover, gammaTargetIndex, safeDofs])
 
   function pointerInWorkspace(event: React.MouseEvent) {
     const box = workspaceRef.current?.getBoundingClientRect()
@@ -700,7 +772,7 @@ export function PhaseSpace() {
     let best = -1
     let bestScore = Infinity
     for (const dist of dists) {
-      const radius = Math.max(phiRadii[dist.index] ?? 0, 6)
+      const radius = Math.max(phiRadii[dist.index] ?? 0, gammaByPhiIndex ? 9 : 6)
       const d =
         (dist.x - local.x) * (dist.x - local.x) +
         (dist.y - local.y) * (dist.y - local.y)
@@ -1000,6 +1072,12 @@ export function PhaseSpace() {
   }, [safeN, k, phiSizeMode, gammaSizeMode])
 
   useEffect(() => {
+    if (!canShowPhiIndex && gammaSizeMode === 'phi-index') {
+      setGammaSizeMode('uniform')
+    }
+  }, [canShowPhiIndex, gammaSizeMode])
+
+  useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       if (event.key === 'Escape') setPinned(null)
     }
@@ -1072,10 +1150,13 @@ export function PhaseSpace() {
             <legend>Display</legend>
             {(
               [
-                ['uniform', 'uniform dots'],
-                ['probability', 'dots by joint probability'],
+                ['uniform', 'uniform dots', null],
+                ['probability', 'dots by joint probability', null],
+                ...(canShowPhiIndex
+                  ? ([['phi-index', 'index into', '\\Phi']] as const)
+                  : []),
               ] as const
-            ).map(([mode, label]) => (
+            ).map(([mode, label, tex]) => (
               <label key={mode}>
                 <input
                   type="radio"
@@ -1087,6 +1168,12 @@ export function PhaseSpace() {
                   }}
                 />
                 {label}
+                {tex && (
+                  <>
+                    {' '}
+                    <Tex tex={tex} />
+                  </>
+                )}
               </label>
             ))}
           </fieldset>
