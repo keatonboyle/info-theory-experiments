@@ -14,6 +14,7 @@ import {
   DEFAULT_DOFS,
   type Dof,
   distributionDotColor,
+  dofDisplayName,
   gammaCardinality,
   groupAxis,
   groupTitle,
@@ -32,6 +33,8 @@ import {
   occupancyMatrix,
   phiCardinality,
   probabilityTex,
+  segmentsWidth,
+  type Segment,
   tupleSegments,
   unpackJoint,
 } from './microstates'
@@ -167,6 +170,8 @@ function niceAxis(max: number, metric: PhiMetric) {
 }
 
 type GammaSizeMode = 'uniform' | 'probability' | 'phi-index'
+type GammaArrangeMode = 'auto' | 'orthogonal'
+type PhiArrangeMode = 'auto' | 'marginal-axes'
 const MAX_PHI_INDEX_LABELS = 100
 
 const BAR_TOP = 30
@@ -252,6 +257,238 @@ function barArcPath(
   return `M ${from.x} ${from.y} C ${from.x + dx * 0.5} ${from.y}, ${to.x - lead} ${to.y}, ${to.x} ${to.y}`
 }
 
+function orthogonalGamma(n: number, arrange: GammaArrangeMode) {
+  return arrange === 'orthogonal' && n <= 2
+}
+
+function marginalAxesPhi(dofCount: number, arrange: PhiArrangeMode) {
+  return arrange === 'marginal-axes' && dofCount >= 1 && dofCount <= 2
+}
+
+/** Occupancy vectors of one DOF, ordered to match that marginal manifold's usual scan. */
+function orderMarginalOccupancies(n: number, bins: number): number[][] {
+  const list = compositions(n, bins)
+  if (bins === 2) return [...list].sort((a, b) => a[1] - b[1] || a[0] - b[0])
+  return list
+}
+
+function occupancyMarginal(counts: number[], dofs: Dof[], dofIndex: number): number[] {
+  const bins = Math.max(2, dofs[dofIndex].bins)
+  const out = Array<number>(bins).fill(0)
+  for (let joint = 0; joint < counts.length; joint++) {
+    const c = counts[joint]
+    if (c) out[unpackJoint(joint, dofs)[dofIndex]] += c
+  }
+  return out
+}
+
+type PhiMarginalAxes = {
+  xLabels: string[]
+  yLabels: string[]
+  left: number
+  top: number
+  cellW: number
+  cellH: number
+  cols: number
+  rows: number
+  rotateTop: boolean
+  xTitle: string
+  yTitle: string
+}
+
+function layoutPhiMarginalAxes(
+  countsList: number[][],
+  radii: number[],
+  n: number,
+  dofs: Dof[],
+  gammaByPhiIndex: boolean,
+): {
+  dists: ReturnType<typeof allDistributions>
+  radii: number[]
+  pad: number
+  marginalAxes: PhiMarginalAxes
+} {
+  const xOcc = orderMarginalOccupancies(n, Math.max(2, dofs[0].bins))
+  const yOcc =
+    dofs.length === 2
+      ? orderMarginalOccupancies(n, Math.max(2, dofs[1].bins))
+      : [[]]
+  const xMap = new Map(xOcc.map((counts, i) => [occupationKey(counts), i]))
+  const yMap = new Map(yOcc.map((counts, i) => [occupationKey(counts), i]))
+  const cells = Array.from({ length: yOcc.length }, () =>
+    Array.from({ length: xOcc.length }, () => [] as number[]),
+  )
+  countsList.forEach((counts, index) => {
+    const col = xMap.get(occupationKey(occupancyMarginal(counts, dofs, 0))) ?? 0
+    const row =
+      dofs.length === 2
+        ? (yMap.get(occupationKey(occupancyMarginal(counts, dofs, 1))) ?? 0)
+        : 0
+    cells[row][col].push(index)
+  })
+
+  let nextRadii = radii
+  let maxR = Math.max(...nextRadii, 1)
+  const maxFiber = Math.max(1, ...cells.flatMap((row) => row.map((cell) => cell.length)))
+  const fiberCols = Math.ceil(Math.sqrt(maxFiber))
+  const fiberRows = Math.ceil(maxFiber / fiberCols)
+  let dotPitch = 2 * maxR + 4
+  let cellW = fiberCols * dotPitch + 6
+  let cellH = fiberRows * dotPitch + 6
+  const xLabels = xOcc.map((counts) => counts.join(','))
+  const yLabels = dofs.length === 2 ? yOcc.map((counts) => counts.join(',')) : []
+  const tickW =
+    Math.max(
+      ...xLabels.map((label) => label.length),
+      ...yLabels.map((label) => label.length),
+      1,
+    ) * 6.6
+  const maxExtent = 560
+  const rawExtent = Math.max(xOcc.length * cellW, yOcc.length * cellH)
+  if (rawExtent > maxExtent) {
+    const scale = maxExtent / rawExtent
+    nextRadii = nextRadii.map((radius) => radius * scale)
+    maxR *= scale
+    dotPitch *= scale
+    cellW *= scale
+    cellH *= scale
+  }
+  if (gammaByPhiIndex) {
+    const minR = Math.min(...nextRadii)
+    const floor = 9
+    if (minR < floor) {
+      const lift = floor - minR
+      nextRadii = nextRadii.map((radius) => radius + lift)
+      maxR += lift
+      dotPitch += 2 * lift
+      cellW += fiberCols * 2 * lift
+      cellH += fiberRows * 2 * lift
+    }
+  }
+  const rotateTop = tickW + 4 > cellW
+  const left = dofs.length === 2 ? Math.ceil(tickW + 28) : Math.ceil(maxR + 8)
+  const top = Math.ceil((rotateTop ? tickW + 8 : 18) + 16)
+  const positions = Array<{ x: number; y: number }>(countsList.length)
+  for (let row = 0; row < yOcc.length; row++) {
+    for (let col = 0; col < xOcc.length; col++) {
+      const members = cells[row][col]
+      const cols = Math.max(1, Math.ceil(Math.sqrt(members.length)))
+      const rows = Math.max(1, Math.ceil(members.length / cols))
+      const cx = left + (col + 0.5) * cellW
+      const cy = top + (row + 0.5) * cellH
+      members.forEach((index, i) => {
+        const fc = i % cols
+        const fr = Math.floor(i / cols)
+        positions[index] = {
+          x: cx + (fc - (cols - 1) / 2) * dotPitch,
+          y: cy + (fr - (rows - 1) / 2) * dotPitch,
+        }
+      })
+    }
+  }
+  const dists = countsList.map((counts, index) => ({
+    index,
+    counts,
+    key: occupationKey(counts),
+    x: positions[index].x,
+    y: positions[index].y,
+  }))
+  return {
+    dists,
+    radii: nextRadii,
+    pad: Math.ceil(maxR + 8),
+    marginalAxes: {
+      xLabels,
+      yLabels,
+      left,
+      top,
+      cellW,
+      cellH,
+      cols: xOcc.length,
+      rows: yOcc.length,
+      rotateTop,
+      xTitle: dofDisplayName(dofs, 0),
+      yTitle: dofs.length === 2 ? dofDisplayName(dofs, 1) : '',
+    },
+  }
+}
+
+function gammaGridShape(n: number, k: number, arrange: GammaArrangeMode) {
+  if (orthogonalGamma(n, arrange)) {
+    return n === 1 ? { rows: 1, cols: k } : { rows: k, cols: k }
+  }
+  return gridShape(n, k)
+}
+
+/** Column/row of a micro-configuration in the current Γ arrangement. */
+function gammaCellOf(
+  index: number,
+  n: number,
+  k: number,
+  cols: number,
+  arrange: GammaArrangeMode,
+) {
+  if (orthogonalGamma(n, arrange)) {
+    const config = indexToConfig(index, n, k)
+    return n === 1
+      ? { col: config[0], row: 0 }
+      : { col: config[0], row: config[1] }
+  }
+  return { col: index % cols, row: Math.floor(index / cols) }
+}
+
+function gammaIndexAt(
+  row: number,
+  col: number,
+  n: number,
+  k: number,
+  cols: number,
+  arrange: GammaArrangeMode,
+) {
+  if (orthogonalGamma(n, arrange)) return n === 1 ? col : col * k + row
+  return row * cols + col
+}
+
+function canvasSegmentsWidth(
+  ctx: CanvasRenderingContext2D,
+  segments: Segment[],
+) {
+  return segments.reduce((sum, seg) => {
+    if (seg.kind === 'dot') return sum + 10
+    return sum + ctx.measureText(seg.text).width
+  }, 0)
+}
+
+function drawCanvasSegments(
+  ctx: CanvasRenderingContext2D,
+  segments: Segment[],
+  x: number,
+  y: number,
+  anchor: 'middle' | 'end' | 'start',
+) {
+  const width = canvasSegmentsWidth(ctx, segments)
+  let cursor =
+    anchor === 'end' ? x - width : anchor === 'start' ? x : x - width / 2
+  ctx.textAlign = 'left'
+  ctx.textBaseline = 'middle'
+  for (const seg of segments) {
+    if (seg.kind === 'dot') {
+      ctx.beginPath()
+      ctx.arc(cursor + 5, y, 4.2, 0, Math.PI * 2)
+      ctx.fillStyle = seg.color
+      ctx.fill()
+      ctx.strokeStyle = '#000'
+      ctx.lineWidth = 1
+      ctx.stroke()
+      cursor += 10
+    } else {
+      ctx.fillStyle = '#000'
+      ctx.fillText(seg.text, cursor, y)
+      cursor += ctx.measureText(seg.text).width
+    }
+  }
+}
+
 function matchingGammaIndices(n: number, k: number, key: string) {
   const total = gammaCardinality(n, k)
   const matches: number[] = []
@@ -271,6 +508,8 @@ export function PhaseSpace() {
   const [phiSizeMode, setPhiSizeMode] = useState<PhiSizeMode>('uniform')
   const [gammaSizeMode, setGammaSizeMode] =
     useState<GammaSizeMode>('uniform')
+  const [gammaArrange, setGammaArrange] = useState<GammaArrangeMode>('auto')
+  const [phiArrange, setPhiArrange] = useState<PhiArrangeMode>('auto')
   /** Per-DOF axis assignment when ≥2 DOFs. Default: first→x, second→y (heatmap). */
   const [dofAxes, setDofAxes] = useState<AxisSide[]>(['x', 'y'])
   const [hoverLive, setHover] = useState<Hover | null>(null)
@@ -310,15 +549,34 @@ export function PhaseSpace() {
   const phiCount = phiCardinality(safeN, k)
   const canShowPhiIndex = phiCount <= MAX_PHI_INDEX_LABELS
   const gammaByPhiIndex = gammaSizeMode === 'phi-index' && canShowPhiIndex
-  const { rows, cols } = gridShape(safeN, k)
+  const gammaOrthogonal = orthogonalGamma(safeN, gammaArrange)
+  const { rows, cols } = gammaGridShape(safeN, k, gammaArrange)
+  const gammaTicks = useMemo(
+    () =>
+      Array.from({ length: k }, (_, joint) =>
+        tupleSegments(safeDofs, unpackJoint(joint, safeDofs)),
+      ),
+    [safeDofs, k],
+  )
+  const gammaTickW = Math.max(...gammaTicks.map(segmentsWidth), 8)
 
-  const cell = gammaByPhiIndex
-    ? Math.max(11, Math.min(20, 560 / Math.max(rows, cols, 1)))
-    : Math.max(3, Math.min(12, 480 / Math.max(rows, cols, 1)))
+  const cell = gammaOrthogonal
+    ? Math.max(
+        gammaByPhiIndex ? 16 : 18,
+        Math.min(28, 520 / Math.max(k, 1)),
+      )
+    : gammaByPhiIndex
+      ? Math.max(11, Math.min(20, 560 / Math.max(rows, cols, 1)))
+      : Math.max(3, Math.min(12, 480 / Math.max(rows, cols, 1)))
   const r = Math.max(0.9, Math.min(2.2, cell * 0.22))
-  const gammaPad = gammaByPhiIndex ? 10 : 8
-  const gammaX0 = gammaPad
-  const gammaY0 = gammaPad
+  const gammaPad = gammaByPhiIndex || gammaOrthogonal ? 10 : 8
+  const rotateTopTicks = gammaOrthogonal && gammaTickW + 4 > cell
+  const gammaLeft = gammaOrthogonal && safeN === 2 ? gammaTickW + 28 : 0
+  const gammaTop = gammaOrthogonal
+    ? (rotateTopTicks ? gammaTickW + 8 : 18) + 16
+    : 0
+  const gammaX0 = gammaLeft + gammaPad
+  const gammaY0 = gammaTop + gammaPad
   const gammaW = gammaX0 + cols * cell + gammaPad
   const gammaH = gammaY0 + rows * cell + gammaPad
 
@@ -354,6 +612,7 @@ export function PhaseSpace() {
         : multiplicity(counts),
     )
     const basePhiR = r + 0.3
+    const useMarginalAxes = marginalAxesPhi(safeDofs.length, phiArrange)
 
     if (!phiDotsScaled) {
       const spacing = gammaByPhiIndex
@@ -366,12 +625,17 @@ export function PhaseSpace() {
             ? 12
             : 18
       const originR = gammaByPhiIndex ? 9 : basePhiR
+      const radii = countsList.map(() => (gammaByPhiIndex ? 9 : basePhiR))
+      if (useMarginalAxes) {
+        return layoutPhiMarginalAxes(countsList, radii, safeN, safeDofs, gammaByPhiIndex)
+      }
       const origin = { x: Math.ceil(originR + 6), y: Math.ceil(originR + 6) }
       const dists = allDistributions(safeN, k, origin, spacing)
       return {
         dists,
-        radii: dists.map(() => (gammaByPhiIndex ? 9 : basePhiR)),
+        radii,
         pad: Math.ceil(originR + 4),
+        marginalAxes: null,
       }
     }
 
@@ -386,6 +650,20 @@ export function PhaseSpace() {
     let radii = values.map((v) =>
       Math.max(0.6, rTop * Math.sqrt(Math.max(v, 0) / maxValue)),
     )
+    // Index labels need a circle large enough to hold the number. Scale every
+    // radius by the same factor so the smallest label still fits and area stays
+    // proportional to multiplicity/probability.
+    const indexFloor = gammaByPhiIndex ? 10 : 0
+    if (indexFloor > 0) {
+      const minScaled = Math.min(...radii)
+      if (minScaled > 0 && minScaled < indexFloor) {
+        const grow = indexFloor / minScaled
+        radii = radii.map((radius) => radius * grow)
+      }
+    }
+    if (useMarginalAxes) {
+      return layoutPhiMarginalAxes(countsList, radii, safeN, safeDofs, gammaByPhiIndex)
+    }
     let maxR = Math.max(...radii, r1)
     let spacing = 2 * maxR + 6
     const rawExtent =
@@ -401,15 +679,36 @@ export function PhaseSpace() {
       maxR *= scale
       spacing *= scale
     }
+    if (indexFloor > 0) {
+      const minR = Math.min(...radii)
+      if (minR < indexFloor) {
+        const lift = indexFloor - minR
+        radii = radii.map((radius) => radius + lift)
+        maxR += lift
+        spacing += 2 * lift
+      }
+    }
     const origin = { x: Math.ceil(maxR + 8), y: Math.ceil(maxR + 8) }
     const dists = allDistributions(safeN, k, origin, spacing)
     return {
       dists,
       radii,
       pad: Math.ceil(maxR + 6),
+      marginalAxes: null,
     }
-  }, [safeN, k, phiDotsScaled, phiMetric, jointP, phiCount, r, gammaByPhiIndex])
-  const { dists, radii: phiRadii, pad: phiPad } = phiLayout
+  }, [
+    safeN,
+    k,
+    phiDotsScaled,
+    phiMetric,
+    jointP,
+    phiCount,
+    r,
+    gammaByPhiIndex,
+    phiArrange,
+    safeDofs,
+  ])
+  const { dists, radii: phiRadii, pad: phiPad, marginalAxes } = phiLayout
   const phiW = Math.max(...dists.map((d) => d.x), 0) + phiPad
   const phiH = Math.max(...dists.map((d) => d.y), 0) + phiPad
 
@@ -436,8 +735,7 @@ export function PhaseSpace() {
       ? {
           index: hover.index,
           config: indexToConfig(hover.index, safeN, k),
-          col: hover.index % cols,
-          row: Math.floor(hover.index / cols),
+          ...gammaCellOf(hover.index, safeN, k, cols, gammaArrange),
         }
       : null
   const hoveredPhi = hover?.kind === 'phi' ? dists[hover.index] : null
@@ -567,9 +865,52 @@ export function PhaseSpace() {
       ctx.textAlign = 'center'
       ctx.textBaseline = 'middle'
     }
+    if (gammaOrthogonal) {
+      ctx.font = "12px 'Times New Roman', Times, serif"
+      ctx.fillStyle = '#000'
+      ctx.textAlign = 'center'
+      ctx.textBaseline = 'middle'
+      if (safeN === 2) {
+        ctx.save()
+        ctx.translate(12, gammaY0 + (rows * cell) / 2)
+        ctx.rotate(-Math.PI / 2)
+        ctx.font = "italic 13px 'Times New Roman', Times, serif"
+        ctx.fillText('m₁', 0, 0)
+        ctx.restore()
+      }
+      ctx.font = "italic 13px 'Times New Roman', Times, serif"
+      ctx.fillText('m₀', gammaX0 + (cols * cell) / 2, 12)
+      ctx.font = "12px 'Times New Roman', Times, serif"
+      for (let joint = 0; joint < k; joint++) {
+        const colX = gammaX0 + (joint + 0.5) * cell
+        const rowY = gammaY0 + (joint + 0.5) * cell
+        if (rotateTopTicks) {
+          ctx.save()
+          ctx.translate(colX, gammaY0 - 8)
+          ctx.rotate(-Math.PI / 2)
+          drawCanvasSegments(ctx, gammaTicks[joint], 0, 0, 'start')
+          ctx.restore()
+        } else {
+          drawCanvasSegments(ctx, gammaTicks[joint], colX, gammaY0 - 10, 'middle')
+        }
+        if (safeN === 2) {
+          drawCanvasSegments(
+            ctx,
+            gammaTicks[joint],
+            gammaX0 - 8,
+            rowY,
+            'end',
+          )
+        }
+      }
+    }
+    if (gammaByPhiIndex) {
+      ctx.font = `${indexFont}px 'Times New Roman', Times, serif`
+      ctx.textAlign = 'center'
+      ctx.textBaseline = 'middle'
+    }
     for (let index = 0; index < gammaCount; index++) {
-      const col = index % cols
-      const row = Math.floor(index / cols)
+      const { col, row } = gammaCellOf(index, safeN, k, cols, gammaArrange)
       const x = gammaX0 + (col + 0.5) * cell
       const y = gammaY0 + (row + 0.5) * cell
       const config = indexToConfig(index, safeN, k)
@@ -618,11 +959,57 @@ export function PhaseSpace() {
     gammaRadii,
     gammaByPhiIndex,
     phiIndexOfGamma,
+    gammaOrthogonal,
+    gammaArrange,
+    gammaTicks,
+    rotateTopTicks,
+    rows,
   ])
 
   useLayoutEffect(() => {
     const ctx = phiRef.current && prepareCanvas(phiRef.current, phiW, phiH)
     if (!ctx) return
+    if (marginalAxes) {
+      ctx.font = "12px 'Times New Roman', Times, serif"
+      ctx.fillStyle = '#000'
+      ctx.textAlign = 'center'
+      ctx.textBaseline = 'middle'
+      if (marginalAxes.yLabels.length > 0) {
+        ctx.save()
+        ctx.translate(12, marginalAxes.top + (marginalAxes.rows * marginalAxes.cellH) / 2)
+        ctx.rotate(-Math.PI / 2)
+        ctx.font = "italic 13px 'Times New Roman', Times, serif"
+        ctx.fillText(marginalAxes.yTitle, 0, 0)
+        ctx.restore()
+      }
+      ctx.font = "italic 13px 'Times New Roman', Times, serif"
+      ctx.fillText(
+        marginalAxes.xTitle,
+        marginalAxes.left + (marginalAxes.cols * marginalAxes.cellW) / 2,
+        12,
+      )
+      ctx.font = "11px 'Times New Roman', Times, serif"
+      for (let col = 0; col < marginalAxes.cols; col++) {
+        const x = marginalAxes.left + (col + 0.5) * marginalAxes.cellW
+        const label = marginalAxes.xLabels[col]
+        if (marginalAxes.rotateTop) {
+          ctx.save()
+          ctx.translate(x, marginalAxes.top - 8)
+          ctx.rotate(-Math.PI / 2)
+          ctx.textAlign = 'left'
+          ctx.fillText(label, 0, 0)
+          ctx.restore()
+        } else {
+          ctx.textAlign = 'center'
+          ctx.fillText(label, x, marginalAxes.top - 10)
+        }
+      }
+      ctx.textAlign = 'right'
+      for (let row = 0; row < marginalAxes.yLabels.length; row++) {
+        const y = marginalAxes.top + (row + 0.5) * marginalAxes.cellH
+        ctx.fillText(marginalAxes.yLabels[row], marginalAxes.left - 8, y)
+      }
+    }
     if (gammaByPhiIndex) {
       ctx.font = "12px 'Times New Roman', Times, serif"
       ctx.textAlign = 'center'
@@ -635,15 +1022,22 @@ export function PhaseSpace() {
       const radius = phiRadii[dist.index] ?? r + 0.3
       const tint = distributionDotColor(dist.counts, safeDofs)
       if (gammaByPhiIndex) {
-        ctx.fillStyle = tint ?? '#000'
-        ctx.fillText(String(dist.index), dist.x, dist.y)
-        if (isHover) {
+        const showCircle = phiDotsScaled || isHover
+        if (showCircle) {
           ctx.beginPath()
-          ctx.arc(dist.x, dist.y, Math.max(8.5, radius), 0, Math.PI * 2)
+          ctx.arc(
+            dist.x,
+            dist.y,
+            Math.max(8.5, radius) + (isHover ? 1.1 : 0),
+            0,
+            Math.PI * 2,
+          )
           ctx.strokeStyle = tint ?? '#000'
           ctx.lineWidth = 1.15
           ctx.stroke()
         }
+        ctx.fillStyle = tint ?? '#000'
+        ctx.fillText(String(dist.index), dist.x, dist.y)
         continue
       }
       ctx.beginPath()
@@ -651,7 +1045,7 @@ export function PhaseSpace() {
       ctx.fillStyle = tint ?? '#000'
       ctx.fill()
     }
-  }, [dists, phiRadii, phiW, phiH, hover, r, gammaTargetIndex, gammaByPhiIndex, safeDofs])
+  }, [dists, phiRadii, phiW, phiH, hover, r, gammaTargetIndex, gammaByPhiIndex, phiDotsScaled, safeDofs, marginalAxes])
 
   useLayoutEffect(() => {
     if (!phiBars) return
@@ -757,7 +1151,7 @@ export function PhaseSpace() {
     const col = Math.floor((local.x - gammaX0) / cell)
     const row = Math.floor((local.y - gammaY0) / cell)
     if (col < 0 || row < 0 || col >= cols || row >= rows) return null
-    const index = row * cols + col
+    const index = gammaIndexAt(row, col, safeN, k, cols, gammaArrange)
     return index < gammaCount ? index : null
   }
 
@@ -772,7 +1166,7 @@ export function PhaseSpace() {
     let best = -1
     let bestScore = Infinity
     for (const dist of dists) {
-      const radius = Math.max(phiRadii[dist.index] ?? 0, gammaByPhiIndex ? 9 : 6)
+      const radius = Math.max(phiRadii[dist.index] ?? 0, gammaByPhiIndex ? 10 : 6)
       const d =
         (dist.x - local.x) * (dist.x - local.x) +
         (dist.y - local.y) * (dist.y - local.y)
@@ -892,27 +1286,29 @@ export function PhaseSpace() {
     }
   })()
 
-  const supportDots = arcIndices.map((index) =>
-    canvasToParent(
+  const supportDots = arcIndices.map((index) => {
+    const { col, row } = gammaCellOf(index, safeN, k, cols, gammaArrange)
+    return canvasToParent(
       gammaRef.current,
       workspaceRef.current,
-      gammaX0 + ((index % cols) + 0.5) * cell,
-      gammaY0 + (Math.floor(index / cols) + 0.5) * cell,
+      gammaX0 + (col + 0.5) * cell,
+      gammaY0 + (row + 0.5) * cell,
       gammaW,
       gammaH,
-    ),
-  )
+    )
+  })
 
-  const marginalSupportDots = (marginalMatch?.arcs ?? []).map((index) =>
-    canvasToParent(
+  const marginalSupportDots = (marginalMatch?.arcs ?? []).map((index) => {
+    const { col, row } = gammaCellOf(index, safeN, k, cols, gammaArrange)
+    return canvasToParent(
       gammaRef.current,
       workspaceRef.current,
-      gammaX0 + ((index % cols) + 0.5) * cell,
-      gammaY0 + (Math.floor(index / cols) + 0.5) * cell,
+      gammaX0 + (col + 0.5) * cell,
+      gammaY0 + (row + 0.5) * cell,
       gammaW,
       gammaH,
-    ),
-  )
+    )
+  })
 
   const cardX = hover ? hover.x + 16 : 0
   const cardY = hover ? hover.y + 18 : 0
@@ -1069,13 +1465,25 @@ export function PhaseSpace() {
 
   useEffect(() => {
     setPinned(null)
-  }, [safeN, k, phiSizeMode, gammaSizeMode])
+  }, [safeN, k, phiSizeMode, gammaSizeMode, gammaArrange, phiArrange])
 
   useEffect(() => {
     if (!canShowPhiIndex && gammaSizeMode === 'phi-index') {
       setGammaSizeMode('uniform')
     }
   }, [canShowPhiIndex, gammaSizeMode])
+
+  useEffect(() => {
+    if (safeN > 2 && gammaArrange === 'orthogonal') {
+      setGammaArrange('auto')
+    }
+  }, [safeN, gammaArrange])
+
+  useEffect(() => {
+    if (safeDofs.length > 2 && phiArrange === 'marginal-axes') {
+      setPhiArrange('auto')
+    }
+  }, [safeDofs.length, phiArrange])
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
@@ -1111,7 +1519,8 @@ export function PhaseSpace() {
   return (
     <section className="workspace" ref={workspaceRef}>
       <div className="columns">
-        <figure className="phase-space">
+        <div className="gamma-column">
+          <figure className="phase-space">
           <div className="space-heading">
             <span className="space-label">Γ</span>
             <span className="space-caption">phase space</span>
@@ -1152,32 +1561,213 @@ export function PhaseSpace() {
               [
                 ['uniform', 'uniform dots', null],
                 ['probability', 'dots by joint probability', null],
-                ...(canShowPhiIndex
-                  ? ([['phi-index', 'index into', '\\Phi']] as const)
-                  : []),
+                ['phi-index', 'index into', '\\Phi'],
               ] as const
-            ).map(([mode, label, tex]) => (
-              <label key={mode}>
-                <input
-                  type="radio"
-                  name="gamma-size"
-                  checked={gammaSizeMode === mode}
-                  onChange={() => {
-                    setGammaSizeMode(mode)
-                    clearHover()
-                  }}
-                />
-                {label}
-                {tex && (
-                  <>
-                    {' '}
-                    <Tex tex={tex} />
-                  </>
-                )}
-              </label>
-            ))}
+            ).map(([mode, label, tex]) => {
+              const unavailable = mode === 'phi-index' && !canShowPhiIndex
+              return (
+                <label
+                  key={mode}
+                  className={unavailable ? 'is-unavailable' : undefined}
+                >
+                  <input
+                    type="radio"
+                    name="gamma-size"
+                    checked={gammaSizeMode === mode}
+                    disabled={unavailable}
+                    onChange={() => {
+                      if (unavailable) return
+                      setGammaSizeMode(mode)
+                      clearHover()
+                    }}
+                  />
+                  {label}
+                  {tex && (
+                    <>
+                      {' '}
+                      <Tex tex={tex} />
+                    </>
+                  )}
+                  {unavailable && (
+                    <span className="option-hint" role="tooltip">
+                      only available when <Tex tex="|\Phi| < 100" />
+                    </span>
+                  )}
+                </label>
+              )
+            })}
           </fieldset>
-        </figure>
+          <fieldset className="phi-size arrange-size">
+            <legend>Arrange</legend>
+            {(
+              [
+                ['auto', 'auto'],
+                ['orthogonal', 'individuals on axes'],
+              ] as const
+            ).map(([mode, label]) => {
+              const unavailable = mode === 'orthogonal' && safeN > 2
+              return (
+                <label
+                  key={mode}
+                  className={unavailable ? 'is-unavailable' : undefined}
+                >
+                  <input
+                    type="radio"
+                    name="gamma-arrange"
+                    checked={gammaArrange === mode}
+                    disabled={unavailable}
+                    onChange={() => {
+                      if (unavailable) return
+                      setGammaArrange(mode)
+                      clearHover()
+                    }}
+                  />
+                  {label}
+                  {unavailable && (
+                    <span className="option-hint option-hint-below" role="tooltip">
+                      only available when <Tex tex="N \le 2" />
+                    </span>
+                  )}
+                </label>
+              )
+            })}
+          </fieldset>
+          </figure>
+          <div className="controls">
+        <Stepper
+          label="Number of individuals"
+          symbol="N"
+          value={safeN}
+          min={1}
+          max={maxNFor(safeDofs)}
+          onChange={(value) => {
+            const next = clampModel(value, safeDofs)
+            setN(next.n)
+            setDofs(next.dofs)
+            clearHover()
+          }}
+        />
+        {safeDofs.map((dof, index) => (
+          <div className="dof" key={index}>
+            <span className="dof-symbol">
+              <Tex tex={`Y_${index}`} />
+            </span>
+            <div className="dof-body">
+              <input
+                className="dof-name-input"
+                type="text"
+                value={dof.name}
+                aria-label={`Degree of freedom Y${index} name`}
+                onChange={(event) => {
+                  const next = safeDofs.map((d, i) =>
+                    i === index ? { ...d, name: event.target.value } : d,
+                  )
+                  setDofs(next)
+                }}
+              />
+              <Stepper
+                label="Number of bins"
+                symbol={`s_${index}`}
+                value={dof.bins}
+                min={2}
+                max={maxBinsFor(safeN, safeDofs, index)}
+                onChange={(value) => {
+                  updateDofs(
+                    safeDofs.map((d, i) =>
+                      i === index
+                        ? { ...d, bins: value, probs: undefined, condProbs: undefined }
+                        : d,
+                    ),
+                  )
+                }}
+              />
+              <label className="dof-format">
+                <span>Show as</span>
+                <select
+                  value={dof.format}
+                  aria-label={`Bin format for Y${index}`}
+                  onChange={(event) => {
+                    const format = event.target.value as BinFormat
+                    setDofs((prev) =>
+                      prev.map((d, i) => (i === index ? { ...d, format } : d)),
+                    )
+                  }}
+                >
+                  {BIN_FORMATS.map((option) => (
+                    <option key={option.id} value={option.id}>
+                      {option.label}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <button
+                type="button"
+                className="dof-expand"
+                aria-expanded={Boolean(dof.expanded)}
+                onClick={() =>
+                  setDofs((prev) =>
+                    prev.map((d, i) =>
+                      i === index ? { ...d, expanded: !d.expanded } : d,
+                    ),
+                  )
+                }
+              >
+                <span className="dof-expand-caret">
+                  {dof.expanded ? '▾' : '▸'}
+                </span>{' '}
+                Probabilities
+              </button>
+              {dof.expanded && (
+                <>
+                  <DofProbabilities
+                    dofs={safeDofs}
+                    index={index}
+                    jointP={jointP}
+                    update={(change) =>
+                      setDofs((prev) =>
+                        prev.map((d, i) => (i === index ? change(d) : d)),
+                      )
+                    }
+                  />
+                  <p className="dof-note">
+                    Note: all individuals are independent
+                  </p>
+                </>
+              )}
+            </div>
+            {safeDofs.length > 1 && (
+              <button
+                type="button"
+                className="dof-remove"
+                aria-label={`Remove degree of freedom Y${index}`}
+                onClick={() =>
+                  updateDofs(
+                    safeDofs.filter((_, i) => i !== index),
+                    index,
+                  )
+                }
+              >
+                remove
+              </button>
+            )}
+          </div>
+        ))}
+        {safeDofs.length < MAX_DOFS && (
+          <button
+            type="button"
+            className="add-dof"
+            onClick={() => {
+              updateDofs([
+                ...safeDofs,
+                { name: '', bins: 2, format: nextDofFormat(safeDofs) },
+              ])
+            }}
+          >
+            + degree of freedom
+          </button>
+        )}
+          </div>
+        </div>
 
         <figure className="phase-space">
           <div className="space-heading">
@@ -1328,6 +1918,41 @@ export function PhaseSpace() {
                 )}
               </label>
             ))}
+          </fieldset>
+          <fieldset className="phi-size arrange-size">
+            <legend>Arrange</legend>
+            {(
+              [
+                ['auto', 'auto'],
+                ['marginal-axes', 'marginal manifolds on axes'],
+              ] as const
+            ).map(([mode, label]) => {
+              const unavailable = mode === 'marginal-axes' && safeDofs.length > 2
+              return (
+                <label
+                  key={mode}
+                  className={unavailable ? 'is-unavailable' : undefined}
+                >
+                  <input
+                    type="radio"
+                    name="phi-arrange"
+                    checked={phiArrange === mode}
+                    disabled={unavailable}
+                    onChange={() => {
+                      if (unavailable) return
+                      setPhiArrange(mode)
+                      clearHover()
+                    }}
+                  />
+                  {label}
+                  {unavailable && (
+                    <span className="option-hint option-hint-below" role="tooltip">
+                      only available with one or two degrees of freedom
+                    </span>
+                  )}
+                </label>
+              )
+            })}
           </fieldset>
           {safeDofs.length >= 2 && (
             <fieldset className="phi-axes">
@@ -1557,141 +2182,6 @@ export function PhaseSpace() {
           </p>
         </div>
       )}
-
-      <div className="controls">
-        <Stepper
-          label="Number of individuals"
-          symbol="N"
-          value={safeN}
-          min={1}
-          max={maxNFor(safeDofs)}
-          onChange={(value) => {
-            const next = clampModel(value, safeDofs)
-            setN(next.n)
-            setDofs(next.dofs)
-            clearHover()
-          }}
-        />
-        {safeDofs.map((dof, index) => (
-          <div className="dof" key={index}>
-            <span className="dof-symbol">
-              <Tex tex={`Y_${index}`} />
-            </span>
-            <div className="dof-body">
-              <input
-                className="dof-name-input"
-                type="text"
-                value={dof.name}
-                aria-label={`Degree of freedom Y${index} name`}
-                onChange={(event) => {
-                  const next = safeDofs.map((d, i) =>
-                    i === index ? { ...d, name: event.target.value } : d,
-                  )
-                  setDofs(next)
-                }}
-              />
-              <Stepper
-                label="Number of bins"
-                symbol={`s_${index}`}
-                value={dof.bins}
-                min={2}
-                max={maxBinsFor(safeN, safeDofs, index)}
-                onChange={(value) => {
-                  updateDofs(
-                    safeDofs.map((d, i) =>
-                      i === index
-                        ? { ...d, bins: value, probs: undefined, condProbs: undefined }
-                        : d,
-                    ),
-                  )
-                }}
-              />
-              <label className="dof-format">
-                <span>Show as</span>
-                <select
-                  value={dof.format}
-                  aria-label={`Bin format for Y${index}`}
-                  onChange={(event) => {
-                    const format = event.target.value as BinFormat
-                    setDofs((prev) =>
-                      prev.map((d, i) => (i === index ? { ...d, format } : d)),
-                    )
-                  }}
-                >
-                  {BIN_FORMATS.map((option) => (
-                    <option key={option.id} value={option.id}>
-                      {option.label}
-                    </option>
-                  ))}
-                </select>
-              </label>
-              <button
-                type="button"
-                className="dof-expand"
-                aria-expanded={Boolean(dof.expanded)}
-                onClick={() =>
-                  setDofs((prev) =>
-                    prev.map((d, i) =>
-                      i === index ? { ...d, expanded: !d.expanded } : d,
-                    ),
-                  )
-                }
-              >
-                <span className="dof-expand-caret">
-                  {dof.expanded ? '▾' : '▸'}
-                </span>{' '}
-                Probabilities
-              </button>
-              {dof.expanded && (
-                <>
-                  <DofProbabilities
-                    dofs={safeDofs}
-                    index={index}
-                    jointP={jointP}
-                    update={(change) =>
-                      setDofs((prev) =>
-                        prev.map((d, i) => (i === index ? change(d) : d)),
-                      )
-                    }
-                  />
-                  <p className="dof-note">
-                    Note: all individuals are independent
-                  </p>
-                </>
-              )}
-            </div>
-            {safeDofs.length > 1 && (
-              <button
-                type="button"
-                className="dof-remove"
-                aria-label={`Remove degree of freedom Y${index}`}
-                onClick={() =>
-                  updateDofs(
-                    safeDofs.filter((_, i) => i !== index),
-                    index,
-                  )
-                }
-              >
-                remove
-              </button>
-            )}
-          </div>
-        ))}
-        {safeDofs.length < MAX_DOFS && (
-          <button
-            type="button"
-            className="add-dof"
-            onClick={() => {
-              updateDofs([
-                ...safeDofs,
-                { name: '', bins: 2, format: nextDofFormat(safeDofs) },
-              ])
-            }}
-          >
-            + degree of freedom
-          </button>
-        )}
-      </div>
     </section>
   )
 }

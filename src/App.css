@@ -85,6 +85,13 @@ main {
   min-width: 0;
 }
 
+.gamma-column {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  min-width: 0;
+}
+
 .phi-bars-scroll {
   width: 100%;
   max-width: 560px;
@@ -509,6 +516,53 @@ main {
 
 .phi-size input {
   accent-color: #000;
+}
+
+.phi-size label.is-unavailable {
+  position: relative;
+  width: fit-content;
+  color: #999;
+  cursor: default;
+}
+
+.phi-size label.is-unavailable .math {
+  color: inherit;
+}
+
+.phi-size .option-hint {
+  display: none;
+  position: absolute;
+  left: calc(100% + 10px);
+  top: 50%;
+  transform: translateY(-50%);
+  z-index: 3;
+  pointer-events: none;
+  align-items: baseline;
+  gap: 0.3em;
+  white-space: nowrap;
+  padding: 6px 10px;
+  border: 1.4px solid #000;
+  border-radius: 8px;
+  background: #fff;
+  color: #000;
+  font-family: var(--serif);
+  font-size: 13px;
+  line-height: 1.45;
+}
+
+.phi-size.arrange-size {
+  margin-bottom: 22px;
+}
+
+.phi-size .option-hint-below {
+  left: 0;
+  top: calc(100% + 6px);
+  transform: none;
+}
+
+.phi-size label.is-unavailable:hover .option-hint,
+.phi-size label.is-unavailable:focus-within .option-hint {
+  display: flex;
 }
 
 .stepper {
