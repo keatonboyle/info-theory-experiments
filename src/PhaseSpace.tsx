@@ -11,7 +11,6 @@ import {
   BIN_FORMATS,
   type BinFormat,
   compositions,
-  DEFAULT_DOFS,
   type Dof,
   distributionDotColor,
   dofDisplayName,
@@ -38,6 +37,16 @@ import {
   tupleSegments,
   unpackJoint,
 } from './microstates'
+import {
+  readSpacesSettings,
+  usePopState,
+  writeSpacesSettings,
+  type AxisSide,
+  type GammaArrangeMode,
+  type GammaSizeMode,
+  type PhiArrangeMode,
+  type PhiSizeMode,
+} from './urlSettings'
 
 const MAX_N = 16
 const MAX_BINS = 12
@@ -121,12 +130,6 @@ type Hover =
   | { kind: 'gamma'; index: number; x: number; y: number }
   | { kind: 'phi'; index: number; x: number; y: number }
 
-type PhiSizeMode =
-  | 'uniform'
-  | 'dots-multiplicity'
-  | 'dots-probability'
-  | 'bars-multiplicity'
-  | 'bars-probability'
 type PhiMetric = 'multiplicity' | 'probability'
 
 /** Plain-text probability / multiplicity for canvas labels. */
@@ -169,20 +172,21 @@ function niceAxis(max: number, metric: PhiMetric) {
   return { max: ticks[count], ticks }
 }
 
-type GammaSizeMode = 'uniform' | 'probability' | 'phi-index'
-type GammaArrangeMode = 'auto' | 'orthogonal'
-type PhiArrangeMode = 'auto' | 'marginal-axes'
 const MAX_PHI_INDEX_LABELS = 100
 
 const BAR_TOP = 30
 const BAR_VIEW_H = 320
 const BAR_MIN_SLOT = 18
 const BAR_MIN_THICKNESS = 10
-type AxisSide = 'x' | 'y'
-
 /** First DOF → x, second → y, then alternate. */
 function defaultAxis(index: number): AxisSide {
   return index % 2 === 1 ? 'y' : 'x'
+}
+
+function bootSpaces() {
+  const parsed = readSpacesSettings()
+  const clamped = clampModel(parsed.n, parsed.dofs)
+  return { ...parsed, n: clamped.n, dofs: clamped.dofs }
 }
 
 function clientToLocal(
@@ -503,18 +507,27 @@ function matchingGammaIndices(n: number, k: number, key: string) {
 }
 
 export function PhaseSpace() {
-  const [n, setN] = useState(4)
-  const [dofs, setDofs] = useState<Dof[]>(DEFAULT_DOFS)
-  const [phiSizeMode, setPhiSizeMode] = useState<PhiSizeMode>('uniform')
-  const [gammaSizeMode, setGammaSizeMode] =
-    useState<GammaSizeMode>('uniform')
-  const [gammaArrange, setGammaArrange] = useState<GammaArrangeMode>('auto')
-  const [phiArrange, setPhiArrange] = useState<PhiArrangeMode>('auto')
+  const [n, setN] = useState(() => bootSpaces().n)
+  const [dofs, setDofs] = useState<Dof[]>(() => bootSpaces().dofs)
+  const [phiSizeMode, setPhiSizeMode] = useState<PhiSizeMode>(
+    () => bootSpaces().phiSizeMode,
+  )
+  const [gammaSizeMode, setGammaSizeMode] = useState<GammaSizeMode>(
+    () => bootSpaces().gammaSizeMode,
+  )
+  const [gammaArrange, setGammaArrange] = useState<GammaArrangeMode>(
+    () => bootSpaces().gammaArrange,
+  )
+  const [phiArrange, setPhiArrange] = useState<PhiArrangeMode>(
+    () => bootSpaces().phiArrange,
+  )
   /** Per-DOF axis assignment when ≥2 DOFs. Default: first→x, second→y (heatmap). */
-  const [dofAxes, setDofAxes] = useState<AxisSide[]>(['x', 'y'])
+  const [dofAxes, setDofAxes] = useState<AxisSide[]>(() => bootSpaces().dofAxes)
   const [hoverLive, setHover] = useState<Hover | null>(null)
   /** A dot the user clicked: its popup and arrows stay until it's unpinned. */
-  const [marginalsOpen, setMarginalsOpen] = useState(false)
+  const [marginalsOpen, setMarginalsOpen] = useState(
+    () => bootSpaces().marginalsOpen,
+  )
   /** Marginal-manifold vector under the pointer; x/y are workspace coordinates of its dot. */
   const [marginalHover, setMarginalHover] = useState<{
     dof: number
@@ -538,6 +551,42 @@ export function PhaseSpace() {
     () => clampModel(n, dofs),
     [n, dofs],
   )
+
+  useEffect(() => {
+    writeSpacesSettings({
+      n: safeN,
+      dofs: safeDofs,
+      phiSizeMode,
+      gammaSizeMode,
+      gammaArrange,
+      phiArrange,
+      dofAxes: safeDofs.map((_, index) => dofAxes[index] ?? defaultAxis(index)),
+      marginalsOpen,
+    })
+  }, [
+    safeN,
+    safeDofs,
+    phiSizeMode,
+    gammaSizeMode,
+    gammaArrange,
+    phiArrange,
+    dofAxes,
+    marginalsOpen,
+  ])
+
+  usePopState(() => {
+    const next = bootSpaces()
+    setN(next.n)
+    setDofs(next.dofs)
+    setPhiSizeMode(next.phiSizeMode)
+    setGammaSizeMode(next.gammaSizeMode)
+    setGammaArrange(next.gammaArrange)
+    setPhiArrange(next.phiArrange)
+    setDofAxes(next.dofAxes)
+    setMarginalsOpen(next.marginalsOpen)
+    setHover(null)
+    setPinned(null)
+  })
   const k = jointBins(safeDofs)
   const jointP = useMemo(() => jointProbabilities(safeDofs), [safeDofs])
   const phiMetric: PhiMetric = phiSizeMode.endsWith('probability')

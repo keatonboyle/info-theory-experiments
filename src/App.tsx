@@ -1,10 +1,9 @@
-import { useState, type ReactNode } from 'react'
+import { useEffect, useState, type ReactNode } from 'react'
 import { MultivariateInfo } from './MultivariateInfo'
 import { PhaseSpace } from './PhaseSpace'
 import { Tex } from './Tex'
+import { readTab, usePopState, writeTab, type TabId } from './urlSettings'
 import './App.css'
-
-type TabId = 'spaces' | 'multivariate'
 
 const TABS: { id: TabId; label: ReactNode }[] = [
   {
@@ -19,7 +18,13 @@ const TABS: { id: TabId; label: ReactNode }[] = [
 ]
 
 function App() {
-  const [tab, setTab] = useState<TabId>('spaces')
+  const [tab, setTab] = useState<TabId>(() => readTab())
+
+  useEffect(() => {
+    writeTab(tab)
+  }, [tab])
+
+  usePopState(() => setTab(readTab()))
 
   return (
     <div className="app-shell">

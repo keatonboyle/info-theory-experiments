@@ -409,7 +409,9 @@ export function compositions(n: number, bins: number): number[][] {
       out.push([...acc, left])
       return
     }
-    for (let c = 0; c <= left; c++) walk(left - c, i + 1, [...acc, c])
+    // Highest count in the earliest bin first, so the all-lowest micro-configuration
+    // (upper left of Γ) lands on Φ index 0.
+    for (let c = left; c >= 0; c--) walk(left - c, i + 1, [...acc, c])
   }
   walk(n, 0, [])
   return out

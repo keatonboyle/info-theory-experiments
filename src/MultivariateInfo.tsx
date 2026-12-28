@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { DofProbabilities } from './DofProbabilities'
 import { Stepper } from './Stepper'
 import { Tex } from './Tex'
@@ -9,18 +9,15 @@ import {
   jointProbabilities,
   nextDofFormat,
 } from './microstates'
+import {
+  readMultivariateSettings,
+  usePopState,
+  writeMultivariateSettings,
+} from './urlSettings'
 
 const MAX_BINS = 12
 const MAX_VARS = 4
 
-const DEFAULT_VARIABLES: Dof[] = [
-  {
-    name: 'wealth',
-    bins: 3,
-    format: 'symbol_$',
-    expanded: true,
-  },
-]
 
 function reindexAfterRemove(dofs: Dof[], removedIndex: number): Dof[] {
   return dofs.map((d) => {
@@ -34,8 +31,14 @@ function reindexAfterRemove(dofs: Dof[], removedIndex: number): Dof[] {
 
 /** Multivariate-information tab: one boxed column per random variable. */
 export function MultivariateInfo() {
-  const [dofs, setDofs] = useState<Dof[]>(DEFAULT_VARIABLES)
+  const [dofs, setDofs] = useState<Dof[]>(() => readMultivariateSettings().dofs)
   const jointP = useMemo(() => jointProbabilities(dofs), [dofs])
+
+  useEffect(() => {
+    writeMultivariateSettings({ dofs })
+  }, [dofs])
+
+  usePopState(() => setDofs(readMultivariateSettings().dofs))
 
   function updateAt(index: number, change: (dof: Dof) => Dof) {
     setDofs((prev) => prev.map((d, i) => (i === index ? change(d) : d)))
